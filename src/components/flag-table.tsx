@@ -682,7 +682,7 @@ async function start(element: HTMLDivElement, alive: () => boolean, codes: strin
   };
   const flags: Flag[] = [];
   const fitPoints: T.Vector3[] = [];
-  let heroCentreX = centre.x;
+  const heroGroup: T.Vector3[] = []; // the Dominican flag + the empty seat's placard: what phones frame
   let built = 0;
   if (!await idleLoop(() => {
     const place = flagPlaces[built], cloth = cloths[built]; built++;
@@ -710,11 +710,12 @@ async function start(element: HTMLDivElement, alive: () => boolean, codes: strin
       [1.04, -0.6, 0.12], [1.04, -0.6, -0.12], [0.98, -1.25, 0], [0.05, -FLAG_H - 0.05, 0]].map(([lx, ly, lz]) => new THREE.Vector3(lx, ly, lz).applyMatrix4(mesh.matrixWorld));
     fitPoints.push(...points);
     flags.push({ code: place.code, cloth, mesh, material, positions, normals, inverse: mesh.matrixWorld.clone().invert(), bounds: [...points, new THREE.Vector3(REACH, 0, 0).applyMatrix4(mesh.matrixWorld)], onScreen: true, texture: 'none' });
-    if (place.code === codes[0]) heroCentreX = new THREE.Vector3(FLAG_W / 2, 0, 0).applyMatrix4(mesh.matrixWorld).x;
+    if (place.code === codes[0]) heroGroup.push(...flags[flags.length - 1].bounds);
     return built === flagPlaces.length;
   }, alive)) return abort();
   for (const [dx, dz] of [[-PLACARD.w / 2, PLACARD.z + 0.08], [PLACARD.w / 2, PLACARD.z + 0.08], [0, -0.22]]) fitPoints.push(new THREE.Vector3(seat.x + dx, 0, seat.z + dz));
   fitPoints.push(new THREE.Vector3(seat.x, SEAT_TOP + 0.08, seat.z));
+  heroGroup.push(...fitPoints.slice(-4), new THREE.Vector3(seat.x - PLACARD.w / 2 - 0.08, PLACARD.h, seat.z + PLACARD.z));
 
   // Flag artwork: accurate SVGs (flag-icons, MIT), fetched only for flags actually in view,
   // rasterised one per idle slice at a size matched to the cloth's LOD, uploaded, then shown.
@@ -864,12 +865,12 @@ void main() {`)
   // 6. Camera framing (desktop: the whole cluster; phones: crop to the hero flag).
   const tmp = new THREE.Vector3();
   const viewDir = new THREE.Vector3(0, 0.3, 1).normalize();
-  function project(distance: number, x: number) {
+  function project(distance: number, x: number, points = fitPoints) {
     const look = new THREE.Vector3(x, 1.2, centre.z);
     camera.position.copy(look).addScaledVector(viewDir, distance); camera.lookAt(look);
     camera.updateMatrixWorld(); camera.updateProjectionMatrix();
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-    for (const p of fitPoints) { tmp.copy(p).project(camera); x0 = Math.min(x0, tmp.x); x1 = Math.max(x1, tmp.x); y0 = Math.min(y0, tmp.y); y1 = Math.max(y1, tmp.y); }
+    for (const p of points) { tmp.copy(p).project(camera); x0 = Math.min(x0, tmp.x); x1 = Math.max(x1, tmp.x); y0 = Math.min(y0, tmp.y); y1 = Math.max(y1, tmp.y); }
     return { x0, x1, y0, y1 };
   }
   let size = '', settled = false, narrow = false, slow = false;
@@ -885,9 +886,19 @@ void main() {`)
     camera.aspect = width / height; camera.clearViewOffset();
     let box;
     if (width < 700) {
-      const distance = 2.35 / (Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect);
-      box = project(Math.max(distance, 6), heroCentreX);
-      box.x0 = box.x1 = 0;
+      // Phones: the Dominican flag and the empty seat's placard span the width at every phone size
+      // (so nothing important is clipped at the sides), then the camera backs off until every
+      // flag in view also fits vertically (no clipped tops on the back row).
+      const gx0 = Math.min(...heroGroup.map(p => p.x)), gx1 = Math.max(...heroGroup.map(p => p.x)), gx = (gx0 + gx1) / 2;
+      let lo = 2, hi = 120;
+      for (let i = 0; i < 30; i++) { const mid = (lo + hi) / 2, b = project(mid, gx, heroGroup); if (b.x1 - b.x0 <= 1.8) hi = mid; else lo = mid; }
+      const fit = (distance: number) => {
+        const group = project(distance, gx, heroGroup), shift = (group.x0 + group.x1) / 2;
+        const inView = fitPoints.filter(p => Math.abs(tmp.copy(p).project(camera).x - shift) <= 1);
+        return { x0: group.x0, x1: group.x1, ...(({ y0, y1 }) => ({ y0, y1 }))(project(distance, gx, inView)), distance };
+      };
+      box = fit(hi);
+      for (let i = 0; i < 40 && box.y1 - box.y0 > 1.84; i++) box = fit(box.distance * 1.03);
     } else {
       let lo = 3, hi = 120;
       for (let i = 0; i < 30; i++) {
