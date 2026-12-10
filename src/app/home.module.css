@@ -627,8 +627,11 @@
 .home .flagsIntro { display: grid; justify-items: center; text-align: center; }
 .home .flagsIntro .sectionTitle { max-width: 20ch; }
 .home .flagsIntro .purposeIntro { max-width: 56ch; margin-top: 20px; }
-.home .flagsStage { height: clamp(380px, 42vw, 600px); margin-top: 24px; cursor: crosshair; }
+.home .flagsStage { margin-top: 24px; cursor: crosshair; }
 .home .flagsSeat { margin-top: 18px; text-align: center; font-family: var(--font-sans); font-size: 15px; line-height: 1.6; color: #465766; }
 .home .flagsSeatLink { color: inherit; font-weight: 600; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; white-space: nowrap; }
 .home .flagsSeatLink:hover { color: #031a3c; }
-@media (max-width: 760px) { .home .flags { padding-block: 76px 24px; } .home .flagsStage { height: 420px; } }
+@media (max-width: 760px) { .home .flags { padding-block: 76px 24px; } }
+/* Stage keeps the scene's proportions: the wide table on tablets/desktop, a near-square crop on phones (matches the 700px framing switch in flag-table.tsx). */
+@media (min-width: 700px) { .home .flagsStage { height: clamp(300px, 42vw, 600px); } }
+@media (max-width: 699.98px) { .home .flagsStage { height: clamp(340px, 108vw, 500px); } }
