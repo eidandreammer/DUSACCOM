@@ -471,6 +471,12 @@ async function idleLoop(work: () => boolean, alive: () => boolean): Promise<bool
   }
 }
 const idleTask = (work: () => void, alive: () => boolean) => idleLoop(() => { work(); return true; }, alive);
+/** Resolves with `fallback` if `promise` fails or hasn't settled within `ms`. Some phone GPUs never
+ *  report parallel shader compilation as complete, and slow networks can stall asset loads: neither
+ *  may ever leave the table invisible. */
+function within<V>(promise: Promise<V>, ms: number, fallback: V): Promise<V> {
+  return Promise.race([promise.catch(() => fallback), new Promise<V>(resolve => window.setTimeout(() => resolve(fallback), ms))]);
+}
 
 function alphaCanvas(width: number, height: number, alpha: (u: number, v: number) => number) {
   const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
@@ -489,7 +495,7 @@ const smooth = (e0: number, e1: number, x: number) => { const t = Math.min(1, Ma
  * if the component unmounted part-way (in which case it has already cleaned up).
  */
 type Controller = { stop(): void; setLang(lang: Lang): void };
-async function start(element: HTMLDivElement, alive: () => boolean, codes: string[], initialLang: Lang): Promise<Controller | null> {
+async function start(element: HTMLDivElement, alive: () => boolean, codes: string[], initialLang: Lang, onFail: (reason: string) => void): Promise<Controller | null> {
   performance.mark('flag-table:init-start');
   const cleanups: Array<() => void> = [];
   const disposables: { dispose(): void }[] = [];
@@ -497,6 +503,7 @@ async function start(element: HTMLDivElement, alive: () => boolean, codes: strin
   const abort = () => { teardown(); return null; };
 
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const compact = element.clientWidth < 700; // phones: smaller GPU budget (shadow map, pixel ratio)
   const rand = mulberry32((Math.random() * 2 ** 32) >>> 0);
   const modules = Promise.all([import('three'), import('three/examples/jsm/loaders/HDRLoader.js')]);
 
@@ -527,9 +534,9 @@ async function start(element: HTMLDivElement, alive: () => boolean, codes: strin
   const [THREE, { HDRLoader }] = await modules;
   if (!alive()) return abort();
   performance.mark('flag-table:three-ready');
-  const hdr = new HDRLoader().loadAsync(ENVIRONMENT).catch(() => null);
+  const hdr = within<T.DataTexture | null>(new HDRLoader().loadAsync(ENVIRONMENT), 8000, null);
   // Wood maps decode off the main thread (ImageBitmap); a failed fetch falls back to plain wood colour.
-  const woodMaps = Promise.all(WOOD.map(url => new THREE.ImageBitmapLoader().setOptions({ imageOrientation: 'none' }).loadAsync(url))).catch(() => null);
+  const woodMaps = within<ImageBitmap[] | null>(Promise.all(WOOD.map(url => new THREE.ImageBitmapLoader().setOptions({ imageOrientation: 'none' }).loadAsync(url))), 8000, null);
 
   // 3. Renderer + environment. The canvas stays invisible until the first settled frame.
   let renderer!: T.WebGLRenderer;
@@ -537,7 +544,7 @@ async function start(element: HTMLDivElement, alive: () => boolean, codes: strin
   const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 200);
   if (!await idleTask(() => {
     renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, compact ? 1.5 : 1.75));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.NeutralToneMapping;
     renderer.shadowMap.enabled = true;
@@ -546,6 +553,14 @@ async function start(element: HTMLDivElement, alive: () => boolean, codes: strin
     renderer.domElement.style.cssText = 'display:block;width:100%;height:100%;opacity:0;transition:opacity .9s ease;';
     element.appendChild(renderer.domElement);
     cleanups.push(() => { renderer.dispose(); renderer.domElement.remove(); });
+    // iOS drops WebGL contexts under memory pressure (and sometimes never restores them). If the
+    // context stays lost for 3 s — during set-up or later — hand back to the component to rebuild.
+    let lostTimer = 0;
+    const onLostWatch = () => { window.clearTimeout(lostTimer); lostTimer = window.setTimeout(() => onFail('webgl context lost'), 3000); };
+    const onRestoredWatch = () => window.clearTimeout(lostTimer);
+    renderer.domElement.addEventListener('webglcontextlost', onLostWatch);
+    renderer.domElement.addEventListener('webglcontextrestored', onRestoredWatch);
+    cleanups.push(() => { window.clearTimeout(lostTimer); renderer.domElement.removeEventListener('webglcontextlost', onLostWatch); renderer.domElement.removeEventListener('webglcontextrestored', onRestoredWatch); });
   }, alive)) return abort();
   // Image-based lighting from a real (CC0) soft studio HDRI, prefiltered with PMREM. Only
   // scene.environment is set: the background stays transparent. The environment is a render
@@ -574,7 +589,7 @@ async function start(element: HTMLDivElement, alive: () => boolean, codes: strin
   const key = new THREE.DirectionalLight(0xfff8ee, 1.8);
   key.position.set(centre.x + 3.5, 8.5, centre.z + 6.5); key.target.position.copy(centre);
   key.castShadow = true;
-  key.shadow.mapSize.set(2048, 2048);
+  key.shadow.mapSize.setScalar(compact ? 1024 : 2048);
   Object.assign(key.shadow.camera, { left: -10, right: 10, top: 7, bottom: -7, near: 1, far: 25 });
   key.shadow.bias = -0.0004; key.shadow.normalBias = 0.025; key.shadow.radius = 4;
   scene.add(key, key.target);
@@ -709,7 +724,7 @@ async function start(element: HTMLDivElement, alive: () => boolean, codes: strin
     let canvas: HTMLCanvasElement | null = null;
     try {
       const image = new Image(); image.decoding = 'async'; image.src = `${FLAG_DIR}/${flag.code}.svg`;
-      await image.decode();
+      await Promise.race([image.decode(), new Promise((_, reject) => window.setTimeout(() => reject(new Error('decode timeout')), 5000))]);
       if (!alive()) return;
       await idleTask(() => { canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h; const c = canvas.getContext('2d')!; c.fillStyle = '#fff'; c.fillRect(0, 0, w, h); c.drawImage(image, 0, 0, w, h); finishFabric(c, w, h); }, alive); // white cloth behind non-rectangular flags (Nepal)
     } catch {
@@ -901,20 +916,20 @@ void main() {`)
   await loadVisibleTextures();
   if (!alive()) return abort();
   performance.mark('flag-table:textures-ready');
-  await renderer.compileAsync(scene, camera).catch(() => undefined);
+  await within(renderer.compileAsync(scene, camera).then(() => undefined), 2500, undefined);
   if (!alive()) return abort();
   { // compileAsync skips the shadow pass's depth programs; compile matching ones in parallel too
     // (plain front-sided, double-sided cloth, and instanced) so they aren't linked mid-frame.
     const depth = new THREE.Scene(), box = new THREE.BoxGeometry();
     const front = new THREE.MeshDepthMaterial(), double = new THREE.MeshDepthMaterial({ side: THREE.DoubleSide });
     depth.add(new THREE.Mesh(box, front), new THREE.Mesh(box, double), new THREE.InstancedMesh(box, front, 1), new THREE.InstancedMesh(box, double, 1));
-    await renderer.compileAsync(depth, camera).catch(() => undefined);
+    await within(renderer.compileAsync(depth, camera).then(() => undefined), 2500, undefined);
     box.dispose(); front.dispose(); double.dispose();
     if (!alive()) return abort();
   }
   if (!narrow) { // the mirror pass renders to a target (no tone mapping): a separate shader variant
     renderer.setRenderTarget(reflectSharp);
-    await renderer.compileAsync(scene, camera).catch(() => undefined);
+    await within(renderer.compileAsync(scene, camera).then(() => undefined), 2500, undefined);
     renderer.setRenderTarget(null);
     if (!alive()) return abort();
   }
@@ -1107,11 +1122,16 @@ function pickRotating(count: number): string[] {
 }
 const REGION_LOCALE: Record<Lang, string> = { en: 'en', es: 'es', pt: 'pt-BR' };
 
+const FALLBACK_COUNT = 15;
+const DEBUG = typeof window !== 'undefined' && /[?&]flagdebug\b/.test(window.location.search);
+
 export default function FlagTable({ label, lang }: { label: string; lang: Lang }) {
   const host = useRef<HTMLDivElement>(null);
   const controller = useRef<Controller | null>(null);
   const langRef = useRef(lang);
   const [codes] = useState(() => [...CORE, ...pickRotating(5)]);
+  const [fallback, setFallback] = useState(false);
+  const [debug, setDebug] = useState('');
   const names = useMemo(() => {
     const display = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames([REGION_LOCALE[lang]], { type: 'region' }) : null;
     return codes.map(code => display?.of(code.toUpperCase()) ?? code.toUpperCase());
@@ -1125,19 +1145,50 @@ export default function FlagTable({ label, lang }: { label: string; lang: Lang }
   useEffect(() => {
     const element = host.current;
     if (!element) return;
-    let disposed = false;
-    const alive = () => !disposed;
+    let disposed = false, attempt = 0, run = 0;
+    const problems: string[] = [];
+    // One automatic rebuild (fresh renderer and context); after that, show the static flags.
+    const fail = (reason: string) => {
+      if (disposed) return;
+      problems.push(reason);
+      console.warn('[flag-table]', reason);
+      controller.current?.stop(); controller.current = null;
+      run++;
+      if (++attempt < 2) launch(); else setFallback(true);
+    };
+    const launch = () => {
+      const mine = run, alive = () => !disposed && mine === run;
+      start(element, alive, codes, langRef.current, reason => { if (alive()) fail(reason); })
+        .then(ctrl => { if (!alive()) ctrl?.stop(); else { controller.current = ctrl; ctrl?.setLang(langRef.current); } })
+        .catch(error => { if (alive()) fail(error instanceof Error ? error.message : String(error)); });
+    };
     // Nothing (not even three.js) loads until the section is within ~1 viewport of the screen.
     const near = new IntersectionObserver(entries => {
       if (!entries.some(entry => entry.isIntersecting)) return;
       near.disconnect();
-      start(element, alive, codes, langRef.current)
-        .then(ctrl => { if (disposed) ctrl?.stop(); else { controller.current = ctrl; ctrl?.setLang(langRef.current); } })
-        .catch(error => console.error('[flag-table]', error));
+      launch();
     }, { rootMargin: '100% 0px' });
     near.observe(element);
-    return () => { disposed = true; near.disconnect(); controller.current?.stop(); controller.current = null; };
+    const debugTimer = DEBUG ? window.setInterval(() => {
+      const marks = performance.getEntriesByType('mark').filter(m => m.name.startsWith('flag-table')).map(m => `${m.name.slice(11)} ${Math.round(m.startTime)}ms`);
+      const canvas = element.querySelector('canvas');
+      setDebug([`attempt ${attempt + 1}`, ...marks, canvas ? `canvas ${canvas.width}×${canvas.height} opacity ${canvas.style.opacity}` : 'no canvas', ...problems.map(p => `! ${p}`)].join('\n'));
+    }, 500) : 0;
+    return () => { disposed = true; window.clearInterval(debugTimer); near.disconnect(); controller.current?.stop(); controller.current = null; };
   }, [codes]);
 
-  return <div ref={host} role="img" aria-label={`${label} ${names.join(', ')}.`} style={{ position: 'relative', width: '100%', height: '100%', touchAction: 'pan-y' }} />;
+  return (
+    <div ref={host} role="img" aria-label={`${label} ${names.join(', ')}.`} style={{ position: 'relative', width: '100%', height: '100%', touchAction: 'pan-y' }}>
+      {fallback && (
+        <div aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'flex', flexWrap: 'wrap', alignContent: 'center', justifyContent: 'center', gap: 14, padding: '0 20px' }}>
+          {codes.slice(0, FALLBACK_COUNT).map(code => (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img key={code} src={`${FLAG_DIR}/${code}.svg`} alt="" width={72} height={54} loading="lazy"
+              style={{ width: 72, height: 54, objectFit: 'cover', borderRadius: 3, boxShadow: '0 6px 16px rgba(3,26,60,0.18)' }} />
+          ))}
+        </div>
+      )}
+      {DEBUG && <pre style={{ position: 'absolute', top: 0, left: 0, zIndex: 5, margin: 0, padding: 8, font: '11px/1.4 ui-monospace, monospace', background: 'rgba(0,0,0,0.75)', color: '#fff', whiteSpace: 'pre-wrap', pointerEvents: 'none' }}>{debug}</pre>}
+    </div>
+  );
 }
