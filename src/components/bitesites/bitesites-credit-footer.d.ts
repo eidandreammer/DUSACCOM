@@ -12,6 +12,9 @@ export type BiteSitesCreditFooterProps = {
   logoSrc?: string;
   bottomInset?: 'auto' | number;
   compactViewportWidth?: number;
+  /** False keeps the mark bitten throughout, with no crumbs. */
+  bite?: boolean;
+  biteDelay?: number;
 };
 
 declare function BiteSitesCreditFooter(props: BiteSitesCreditFooterProps): JSX.Element;

@@ -28,10 +28,12 @@
  * a client site should not carry the agency's navigation, so this variant is the
  * mark and the credit line only.
  *
- * min-height is load-bearing, not styling: the morph's progress is measured from
- * this box, so the strip has to reserve the room the expanded lockup will need
- * before the lockup is expanded. Shrink it and the morph runs out of travel and
- * settles part-open, which reads as a failed image load.
+ * The strip must be the same height with the mark closed as with it open. If it
+ * grows during the morph, the page gets longer after the visitor has already
+ * reached the end of it, and the mark stops part-open until they scroll again,
+ * which reads as a failed image load. The mark guarantees that itself, through
+ * its margin-block below, whatever fonts and copy the host uses. min-height is
+ * only a floor.
  */
 .bitesites-credit-inner {
   display: flex;
@@ -70,20 +72,26 @@
 }
 
 .bitesites-credit .bitesites-morph-logo {
-  --bitesites-logo-size: 62px;
-  /* Resting pose is the bare mark: the strip's morph plays in reverse, opening
-     out to the full lockup as the footer arrives. */
-  --bitesites-type-x: -0.5%;
-  --bitesites-type-y: -15.7%;
-  --bitesites-type-scale: 0.42;
-  --bitesites-type-opacity: 0;
-  --bitesites-tag-opacity: 0;
+  /* Written by the script from `sizes`; these match DEFAULTS.sizes. */
+  --bitesites-logo-expanded: 158px;
+  --bitesites-logo-size: var(--bitesites-logo-expanded);
+  /* Before the script runs, the pose is the finished lockup. A script that is
+     slow, blocked or broken then leaves a complete credit, never a bare or
+     half-open mark. The script closes it while it is still below the fold. */
+  --bitesites-type-x: 0%;
+  --bitesites-type-y: 0%;
+  --bitesites-type-scale: 1;
+  --bitesites-type-opacity: 1;
+  --bitesites-tag-opacity: 1;
   position: relative;
   z-index: 2;
   display: block;
   flex: 0 0 auto;
   width: var(--bitesites-logo-size);
   height: var(--bitesites-logo-size);
+  /* Whatever the mark has not grown into yet is held as margin, so its outer
+     height is always the expanded size and the morph never moves the page. */
+  margin-block: calc((var(--bitesites-logo-expanded) - var(--bitesites-logo-size)) / 2);
   color: var(--bitesites-credit-mark-color, #000);
   will-change: transform;
 }
@@ -144,6 +152,13 @@
 .bitesites-morph-tagline {
   opacity: var(--bitesites-tag-opacity);
   clip-path: inset(82.8% 3.2% 5.4% 3.2%);
+}
+
+/* A crumb off the mark. Placed, coloured and animated by the script. */
+.bitesites-crumb {
+  position: fixed;
+  z-index: 40;
+  pointer-events: none;
 }
 
 /*
@@ -208,6 +223,13 @@
 
 .bitesites-credit--on-dark .bitesites-morph-type img {
   filter: brightness(0) invert(1);
+}
+
+/* Matches compactViewportWidth in the script. */
+@media (max-width: 900px) {
+  .bitesites-credit .bitesites-morph-logo {
+    --bitesites-logo-expanded: 124px;
+  }
 }
 
 @media (max-width: 700px) {
