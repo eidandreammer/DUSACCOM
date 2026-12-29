@@ -10,23 +10,14 @@
  * VENDORED — do not edit. Project overrides live in host.css.
  */
 
-import { useEffect, useId, useRef } from 'react'
-import { attach, BITESITES_URL, CHEV_STATES, DEFAULTS } from './bitesites-credit-footer.js'
+import { useEffect, useRef } from 'react'
+import { attach, BITESITES_URL, CHEV_STATES, DEFAULTS, leftArm } from './bitesites-credit-footer.js'
 import './bitesites-credit-footer.css'
 import logoFull from './bitesites-logo-full.webp'
 
-const CHEV_W = 146.109375
-const CHEV_H = 188.328125
-const CHEV_LEFT =
-  'M146.109 0L146.109 20.781L60.625 92.641L146.109 166.875L146.109 188.328L0 91.953Z'
 const CHEV_RIGHT = 'M0 188.328L0 167.547L85.484 95.688L0 21.453L0 0L146.109 96.375Z'
-const CHEV_BITES = [
-  [57.465, 43.233],
-  [91.602, 18.862],
-]
-const CHEV_BITE_R = 24.369
-/* Resting pose for the first paint: the bare mark, which is where the morph starts. */
-const REST = 2
+/* Pose for the first paint: the full lockup, so the credit is complete even if the script never starts. */
+const REST = 0
 
 export default function BiteSitesCreditFooter({
   href = BITESITES_URL,
@@ -38,7 +29,6 @@ export default function BiteSitesCreditFooter({
   ...options
 }) {
   const logoRef = useRef(null)
-  const maskId = `bitesites-bite-${useId().replace(/:/g, '')}`
   const armPose = (state) =>
     `translate(${state.x[REST]} ${state.y[REST]}) scale(${state.s[REST]})`
 
@@ -75,23 +65,8 @@ export default function BiteSitesCreditFooter({
               fill="currentColor"
               focusable="false"
             >
-              <defs>
-                <mask
-                  id={maskId}
-                  maskUnits="userSpaceOnUse"
-                  x="-2"
-                  y="-2"
-                  width={CHEV_W + 4}
-                  height={CHEV_H + 4}
-                >
-                  <rect x="-2" y="-2" width={CHEV_W + 4} height={CHEV_H + 4} fill="#fff" />
-                  {CHEV_BITES.map(([cx, cy]) => (
-                    <circle key={cx} cx={cx} cy={cy} r={CHEV_BITE_R} fill="#000" />
-                  ))}
-                </mask>
-              </defs>
               <g data-bitesites-arm="left" transform={armPose(CHEV_STATES.left)}>
-                <path d={CHEV_LEFT} mask={`url(#${maskId})`} />
+                <path d={leftArm()} />
               </g>
               <g data-bitesites-arm="right" transform={armPose(CHEV_STATES.right)}>
                 <path d={CHEV_RIGHT} />
